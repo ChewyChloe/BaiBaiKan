@@ -55,7 +55,7 @@ export async function handleLine(req, env, origin, tools) {
     const owner = await tools.owner();
     if (!owner) {
       if (env.APP_KEY && ev.message.text.trim() === env.APP_KEY) { await tools.bind(who); await reply(env, ev.replyToken, "綁定完成，之後把商品連結丟給我就好"); }
-      else await reply(env, ev.replyToken, "第一次使用，請先把擺擺看的通行碼傳給我");
+      else await reply(env, ev.replyToken, "第一次使用，請先把試界的通行碼傳給我");
       continue;
     }
     if (who !== owner) { await reply(env, ev.replyToken, "這個 bot 只服務它的主人"); continue; }

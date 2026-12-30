@@ -1,4 +1,4 @@
-// 擺擺看 的頁面程式（原生 JavaScript，沒有框架）
+// 試界 的頁面程式（原生 JavaScript，沒有框架）
 const app = document.getElementById("app");
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -86,7 +86,7 @@ async function pullBasket() {
 
 function home(message = "", pulled = false) {
   if (!pulled) pullBasket().then((changed) => { if (changed && document.body.classList.contains("at-home")) home(message, true); });
-  document.title = "擺擺看";
+  document.title = "試界";
   document.body.classList.add("at-home");
   tray(null);
   const prefix = `${location.origin}/?k=${encodeURIComponent(KEY)}&u=`;
@@ -96,14 +96,14 @@ function home(message = "", pulled = false) {
   <section class="hero">
     <img class="hero-img" src="/s/hero.webp" alt="一張羊毛扶手椅被擺在草原上，背後是整片鈷藍的天空" fetchpriority="high">
     <div class="hero-copy">
-      <h1><span>買之前</span><span>先擺擺看</span></h1>
+      <h1><span>買之前</span><span>先試試看</span></h1>
       <p class="lead"><span>照賣場寫的尺寸做成模型</span><span>放進家裡看大小合不合</span></p>
     </div>
     <div class="hero-foot">
       ${KEY ? `<form class="paste" id="paste">
         <input id="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" placeholder="貼上商品連結 可以一次貼好幾條" aria-label="商品連結" required>
-        <button class="btn">擺擺看</button>
-      </form>` : keyForm(["通行碼是妳自己這個擺擺看的密碼，", "這支手機貼過一次就會記住"])}
+        <button class="btn">試試看</button>
+      </form>` : keyForm(["通行碼是妳自己這個試界的密碼，", "這支手機貼過一次就會記住"])}
       ${message ? `<p class="note bad">${words(message)}</p>` : ""}
       ${picks.all().length >= 2 ? `<p class="hero-go"><a class="ghost on-photo" href="/c/${picks.all().join(",")}">比較籃有 ${picks.all().length} 件 比一比</a></p>` : ""}
     </div>
@@ -128,13 +128,13 @@ function home(message = "", pulled = false) {
         <p class="note" data-panel="a">${words("PChome 和 momo 用這個，分享連結就能讀")}</p>
         <p class="note" data-panel="b" hidden>${words("蝦皮和酷澎用這個；momo 想連留言實拍一起帶進來，也用這個")}</p>
         <ol class="steps" data-panel="a">
-          <li><div>${words("打開「捷徑」，新增一個捷徑，名稱填「擺擺看」")}</div></li>
+          <li><div>${words("打開「捷徑」，新增一個捷徑，名稱填「試界」")}</div></li>
           <li><div>${words("在捷徑的詳細資訊裡打開「在分享表單中顯示」，接收的類型只留「URL」")}</div></li>
           <li><div>${words("加入動作「URL 編碼」，要編碼的內容選「捷徑輸入」")}</div></li>
           <li><div>${words("加入動作「打開 URL」，先貼上這一段，後面再接上一步的結果")}${copyRow(prefix, `data-copy="${esc(prefix)}"`)}</div></li>
         </ol>
         <ol class="steps" data-panel="b" hidden>
-          <li><div>${words("新增捷徑「擺擺看 整頁」，分享表單接收的類型只留「Safari 網頁」")}</div></li>
+          <li><div>${words("新增捷徑「試界 整頁」，分享表單接收的類型只留「Safari 網頁」")}</div></li>
           <li><div>${words("加入動作「執行網頁上的 JavaScript」，把這段程式整段貼進去")}${copyRow("收集頁面內容的程式", `data-copy-url="/capture.js"`)}</div></li>
           <li><div>${words("加入動作「取得 URL 內容」，網址貼這一條，方法選 POST")}${copyRow(`${location.origin}/api/jobs`, `data-copy="${esc(location.origin)}/api/jobs"`)}</div></li>
           <li><div>${words("同一個動作的標頭加一列，名稱 x-key，值貼上通行碼")}${copyRow(`${KEY.slice(0, 4)}…`, `data-copy="${esc(KEY)}"`)}</div></li>
@@ -242,7 +242,7 @@ function busy(job) {
 function titleBlock(job) {
   const p = job.product;
   const name = job.facts?.short_name || p.title;
-  document.title = `${name}｜擺擺看`;
+  document.title = `${name}｜試界`;
   const price = p.price ? `<span class="price">NT$ ${Number(p.price).toLocaleString("en-US")}</span>` : "";
   return `<h1>${words(name)}</h1>
   <p class="orig">${job.url ? `<a href="${esc(job.url)}" rel="noopener">${words(p.title)}</a>` : words(p.title)}${price}</p>`;
@@ -770,7 +770,7 @@ function needPhotos(job) {
           <div class="copyrow"><a class="btn" href="${esc(job.url)}" rel="noopener">打開商品頁</a><button class="ghost" type="button" id="cp">複製連結</button></div>
           <p class="note">${words("如果跳進 App，就改用複製連結，貼到 Safari 的網址列")}</p></div></li>
         <li><div>${words("往下滑，滑到買家評價和照片都出現")}</div></li>
-        <li><div>${words("按 Safari 的分享，選「擺擺看 整頁」")}</div></li>
+        <li><div>${words("按 Safari 的分享，選「試界 整頁」")}</div></li>
       </ol>
     </div>` : ""}
     <div class="part">
@@ -872,7 +872,7 @@ function bodyOf(job) {
 async function compare(ids) {
   clearTimeout(timer);
   document.body.classList.remove("at-home");
-  document.title = "比一比｜擺擺看";
+  document.title = "比一比｜試界";
   app.innerHTML = `<section class="solo"><h1>${words("比一比")}</h1><p class="lead"><i class="dot ink"></i> 讀取中</p></section>`;
   tray(null);
   let all = [];

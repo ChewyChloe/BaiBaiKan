@@ -1,4 +1,4 @@
-// 在妳正在看的商品頁上執行：收集圖片、文字與留言實拍，交給「擺擺看」
+// 在妳正在看的商品頁上執行：收集圖片、文字與留言實拍，交給「試界」
 (() => {
   const REVIEW = /(評價|評論|留言|買家|review|rating|comment|feedback)/i;
   const inReview = (el) => {
