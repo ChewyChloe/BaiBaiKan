@@ -1,4 +1,4 @@
-# 試界 ShiJie
+# 試界 TryJie
 
 分享商品連結 AI 把賣場照片做成等比例 3D 模型 即時用 AR 放進家裡
 
@@ -8,7 +8,7 @@
 
 前兩張和第四張是線上版的截圖，第三張是 iPhone 實機的 AR 檢視器畫面
 
-線上版 https://baibaikan.chewychloeeeee.workers.dev
+線上版 https://tryjie.chewychloeeeee.workers.dev
 
 ## 它做的事
 
