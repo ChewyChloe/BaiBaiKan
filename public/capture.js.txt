@@ -1,0 +1,35 @@
+// 在妳正在看的商品頁上執行：收集圖片、文字與留言實拍，交給「擺擺看」
+(() => {
+  const REVIEW = /(評價|評論|留言|買家|review|rating|comment|feedback)/i;
+  const inReview = (el) => {
+    for (let n = el, i = 0; n && n !== document.body && i < 8; n = n.parentElement, i++) {
+      const tag = `${n.className && n.className.baseVal === undefined ? n.className : ""} ${n.id || ""} ${n.getAttribute("aria-label") || ""} ${n.getAttribute("data-testid") || ""}`;
+      if (REVIEW.test(tag)) return true;
+    }
+    return false;
+  };
+  const seen = new Set(), images = [];
+  for (const el of document.images) {
+    const src = el.currentSrc || el.src;
+    const w = el.naturalWidth || el.width, h = el.naturalHeight || el.height;
+    if (!src || !/^https?:/.test(src) || seen.has(src) || w < 240 || h < 240) continue;
+    seen.add(src);
+    images.push({ src, w, h, alt: (el.alt || "").slice(0, 200), buyer: inReview(el) });
+    if (images.length >= 60) break;
+  }
+  const reviews = [];
+  for (const el of document.querySelectorAll("[class*='review' i],[class*='comment' i],[class*='rating' i],[class*='評價'],[class*='feedback' i]")) {
+    const t = (el.innerText || "").replace(/\s+/g, " ").trim();
+    if (t.length >= 8 && t.length <= 300 && !reviews.includes(t)) reviews.push(t);
+    if (reviews.length >= 20) break;
+  }
+  const meta = (p) => (document.querySelector(`meta[property="${p}"],meta[name="${p}"]`) || {}).content || "";
+  const out = {
+    url: location.href,
+    title: meta("og:title") || document.title,
+    text: (document.body.innerText || "").replace(/[ \t]+/g, " ").slice(0, 6000),
+    images, reviews,
+  };
+  if (typeof completion === "function") completion(JSON.stringify(out));
+  return out;
+})();

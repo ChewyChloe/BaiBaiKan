@@ -1,0 +1,1053 @@
+// 擺擺看 的頁面程式（原生 JavaScript，沒有框架）
+const app = document.getElementById("app");
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// 中文斷行：一個詞包成一段不拆開，標點跟著前一個詞
+const segmenter = "Segmenter" in Intl ? new Intl.Segmenter("zh-Hant", { granularity: "word" }) : null;
+const CLOSE = /^[，。、；：？！）」』》〉…—·,.;:!?)\]%]+$/;
+const OPEN = /^[（「『《〈(\[]+$/;
+function words(text) {
+  const s = String(text ?? "");
+  if (!segmenter) return esc(s);
+  // 「…」《…》裡的短詞整個當一個單位，不拆開
+  return s.split(/([「《〈][^」》〉]{1,12}[」》〉][，。、；：？！]?)/).map((part, i) => (i % 2 ? `<span class="w">${esc(part)}</span>` : wordsPlain(part))).join("");
+}
+function wordsPlain(s) {
+  const out = [];
+  let carry = "";
+  for (const { segment } of segmenter.segment(s)) {
+    if (/^\s+$/.test(segment)) { out.push(" "); continue; }
+    if (CLOSE.test(segment) && out.length && out[out.length - 1] !== " ") { out[out.length - 1] += segment; continue; }
+    if (OPEN.test(segment)) { carry += segment; continue; }
+    out.push(carry + segment); carry = "";
+  }
+  if (carry) out.push(carry);
+  return out.map((w) => (w === " " ? " " : `<span class="w">${esc(w)}</span>`)).join("");
+}
+
+// ---------- 通行碼、分享進來的網址 ----------
+const qs = new URLSearchParams(location.search);
+if (qs.get("k")) localStorage.setItem("bbk.key", qs.get("k"));
+const KEY = localStorage.getItem("bbk.key") || "";
+const shared = qs.get("u");
+if (qs.has("k") || qs.has("u")) history.replaceState(null, "", location.pathname);
+
+// 整句不拆開的斷行：一個片語一段
+const phrases = (arr) => arr.map((t) => `<span class="w">${esc(t)}</span>`).join("");
+// 通行碼：這支手機還沒記過的時候，讓她直接貼上，不用回去找帶通行碼的連結
+const keyForm = (why) => `<form class="paste keyform" data-keyform><input name="k" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="貼上通行碼" aria-label="通行碼" required><button class="btn">記住</button></form><p class="note keynote">${phrases(why)}</p>`;
+document.addEventListener("submit", async (e) => {
+  const f = e.target.closest?.("[data-keyform]");
+  if (!f) return;
+  e.preventDefault();
+  const k = f.k.value.trim(), note = f.nextElementSibling, btn = f.querySelector("button");
+  btn.disabled = true;
+  const r = await fetch("/api/status", { headers: { "x-key": k } }).catch(() => null);
+  if (r?.ok) { localStorage.setItem("bbk.key", k); location.reload(); return; }
+  btn.disabled = false;
+  note.textContent = r ? "通行碼不對，看看有沒有少貼字" : "連不上，等一下再試";
+  note.classList.add("bad");
+});
+
+const api = (path, init = {}) => fetch(path, { ...init, headers: { "x-key": KEY, ...(init.headers || {}) } });
+const num = (v) => (Math.round(v * 10) / 10).toString();
+
+const recent = {
+  all() { try { return JSON.parse(localStorage.getItem("bbk.recent") || "[]"); } catch { return []; } },
+  add(job) {
+    const title = job.facts?.short_name || job.product?.title;
+    if (!title) return;
+    const first = job.product.images.find((i) => i.src !== "buyer");
+    const list = this.all().filter((x) => x.id !== job.id);
+    list.unshift({ id: job.id, title, thumb: first ? `/api/img?job=${job.id}&i=${first.id}` : "" });
+    localStorage.setItem("bbk.recent", JSON.stringify(list.slice(0, 12)));
+  },
+};
+
+// ---------- 首頁 ----------
+// 比較籃在伺服器上有一份，每支裝置開首頁時跟它合併；伺服器那份不會被搬走，所以換一支手機或電腦也看得到
+const pushBasket = (ids) => (KEY ? api("/api/basket", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ids }) }).catch(() => {}) : null);
+async function pullBasket() {
+  if (!KEY) return false;
+  try {
+    const { ids = [] } = await (await api("/api/basket")).json();
+    const mine = picks.all();
+    const merged = [...new Set([...mine, ...ids])].slice(-12);
+    if (merged.length !== ids.length || merged.some((x) => !ids.includes(x))) pushBasket(merged);
+    const fresh = ids.filter((x) => !mine.includes(x));
+    if (!fresh.length) return false;
+    const jobs = await Promise.all(fresh.map((id) => fetch(`/api/jobs/${id}`).then((r) => (r.ok ? r.json() : null)).catch(() => null)));
+    jobs.forEach((j) => { if (j?.product) recent.add(j); });
+    localStorage.setItem("bbk.cmp", JSON.stringify(merged));
+    return true;
+  } catch { return false; }
+}
+
+function home(message = "", pulled = false) {
+  if (!pulled) pullBasket().then((changed) => { if (changed && document.body.classList.contains("at-home")) home(message, true); });
+  document.title = "擺擺看";
+  document.body.classList.add("at-home");
+  tray(null);
+  const prefix = `${location.origin}/?k=${encodeURIComponent(KEY)}&u=`;
+  const list = recent.all();
+  const copyRow = (shown, attr) => `<div class="copyrow"><code>${esc(shown)}</code><button class="ghost" type="button" ${attr}>複製</button></div>`;
+  app.innerHTML = `
+  <section class="hero">
+    <img class="hero-img" src="/s/hero.webp" alt="一張羊毛扶手椅被擺在草原上，背後是整片鈷藍的天空" fetchpriority="high">
+    <div class="hero-copy">
+      <h1><span>買之前</span><span>先擺擺看</span></h1>
+      <p class="lead"><span>照賣場寫的尺寸做成模型</span><span>放進家裡看大小合不合</span></p>
+    </div>
+    <div class="hero-foot">
+      ${KEY ? `<form class="paste" id="paste">
+        <input id="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" placeholder="貼上商品連結 可以一次貼好幾條" aria-label="商品連結" required>
+        <button class="btn">擺擺看</button>
+      </form>` : keyForm(["通行碼是妳自己這個擺擺看的密碼，", "這支手機貼過一次就會記住"])}
+      ${message ? `<p class="note bad">${words(message)}</p>` : ""}
+      ${picks.all().length >= 2 ? `<p class="hero-go"><a class="ghost on-photo" href="/c/${picks.all().join(",")}">比較籃有 ${picks.all().length} 件 比一比</a></p>` : ""}
+    </div>
+  </section>
+  ${KEY || list.length ? `<div class="below">
+    ${list.length ? `
+    <section class="part">
+      <h2>看過的</h2>
+      <div>
+        <ul class="recent">${list.map((x) => `<li><a href="/j/${esc(x.id)}">${x.thumb ? `<img src="${esc(x.thumb)}" alt="" loading="lazy">` : `<span class="blank"></span>`}${words(x.title)}</a><button class="pick" type="button" data-pick="${esc(x.id)}" aria-pressed="${picks.all().includes(x.id)}">比</button></li>`).join("")}</ul>
+        <div class="row"><a class="btn" id="cmpgo" hidden></a><span class="note" id="cmphint">${words("點商品右上角的「比」，選兩件以上放在一起比大小")}</span></div>
+      </div>
+    </section>` : ""}
+    ${KEY ? `
+    <section class="part">
+      <h2>放進<br>分享選單</h2>
+      <div>
+        <div class="tabs" role="tablist">
+          <button role="tab" aria-selected="true" data-tab="a">分享連結</button>
+          <button role="tab" aria-selected="false" data-tab="b">從 Safari 帶整頁</button>
+        </div>
+        <p class="note" data-panel="a">${words("PChome 和 momo 用這個，分享連結就能讀")}</p>
+        <p class="note" data-panel="b" hidden>${words("蝦皮和酷澎用這個；momo 想連留言實拍一起帶進來，也用這個")}</p>
+        <ol class="steps" data-panel="a">
+          <li><div>${words("打開「捷徑」，新增一個捷徑，名稱填「擺擺看」")}</div></li>
+          <li><div>${words("在捷徑的詳細資訊裡打開「在分享表單中顯示」，接收的類型只留「URL」")}</div></li>
+          <li><div>${words("加入動作「URL 編碼」，要編碼的內容選「捷徑輸入」")}</div></li>
+          <li><div>${words("加入動作「打開 URL」，先貼上這一段，後面再接上一步的結果")}${copyRow(prefix, `data-copy="${esc(prefix)}"`)}</div></li>
+        </ol>
+        <ol class="steps" data-panel="b" hidden>
+          <li><div>${words("新增捷徑「擺擺看 整頁」，分享表單接收的類型只留「Safari 網頁」")}</div></li>
+          <li><div>${words("加入動作「執行網頁上的 JavaScript」，把這段程式整段貼進去")}${copyRow("收集頁面內容的程式", `data-copy-url="/capture.js"`)}</div></li>
+          <li><div>${words("加入動作「取得 URL 內容」，網址貼這一條，方法選 POST")}${copyRow(`${location.origin}/api/jobs`, `data-copy="${esc(location.origin)}/api/jobs"`)}</div></li>
+          <li><div>${words("同一個動作的標頭加一列，名稱 x-key，值貼上通行碼")}${copyRow(`${KEY.slice(0, 4)}…`, `data-copy="${esc(KEY)}"`)}</div></li>
+          <li><div>${words("要求內文選 JSON，加一個文字欄位，名稱 page，值選上一步的「JavaScript 結果」")}</div></li>
+          <li><div>${words("加入動作「取得辭典值」，取 open 這個鍵的值，最後加入「打開 URL」")}</div></li>
+          <li><div>${words("用的時候：在 Safari 打開商品頁，滑到評價都出現，再分享給它")}</div></li>
+        </ol>
+      </div>
+    </section>` : ""}
+  </div>` : ""}`;
+  $("#paste")?.addEventListener("submit", (e) => { e.preventDefault(); create($("#url").value.trim()); });
+  const syncPicks = () => {
+    const sel = picks.all().filter((id) => list.some((x) => x.id === id));
+    const go = $("#cmpgo"); if (!go) return;
+    go.hidden = sel.length < 2; $("#cmphint").hidden = sel.length >= 2;
+    go.textContent = `比這 ${sel.length} 件`; go.href = `/c/${sel.join(",")}`;
+  };
+  app.querySelectorAll("[data-pick]").forEach((b) => b.addEventListener("click", () => {
+    const now = picks.toggle(b.dataset.pick);
+    b.setAttribute("aria-pressed", String(now.includes(b.dataset.pick)));
+    syncPicks();
+  }));
+  syncPicks();
+  app.querySelectorAll("[data-tab]").forEach((t) => t.addEventListener("click", () => {
+    app.querySelectorAll("[data-tab]").forEach((x) => x.setAttribute("aria-selected", String(x === t)));
+    app.querySelectorAll("[data-panel]").forEach((pn) => (pn.hidden = pn.dataset.panel !== t.dataset.tab));
+  }));
+  app.querySelectorAll("[data-copy],[data-copy-url]").forEach((btn) => btn.addEventListener("click", async () => {
+    try {
+      const text = btn.dataset.copyUrl ? await (await fetch(btn.dataset.copyUrl)).text() : btn.dataset.copy;
+      await navigator.clipboard.writeText(text); btn.textContent = "已複製";
+    } catch { btn.textContent = "複製失敗"; }
+  }));
+}
+
+async function create(input) {
+  const urls = [...new Set(String(input || "").match(/https?:\/\/[^\s，、]+/g) || [])].slice(0, 8);
+  if (!urls.length) return home("這裡面沒有看到網址");
+  document.body.classList.remove("at-home");
+  app.innerHTML = `<section class="job"><div class="stage">${RULES}<p class="state"><i class="dot"></i>讀商品頁</p></div></section>`;
+  try {
+    const made = [];
+    for (const url of urls) {
+      const r = await api("/api/jobs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url }) });
+      const d = await r.json();
+      if (!r.ok) return home(d.error || "沒有成功");
+      made.push(d.id);
+    }
+    if (made.length === 1) { history.replaceState(null, "", `/j/${made[0]}`); return watch(made[0]); }
+    localStorage.setItem("bbk.cmp", JSON.stringify(made));
+    history.replaceState(null, "", `/c/${made.join(",")}`);
+    compare(made);
+  } catch { home("連線失敗，請再試一次"); }
+}
+
+// ---------- 商品頁 ----------
+const RULES = `<div class="rule-w" id="rw"><b>寬</b></div><div class="rule-h" id="rh"><b>高</b></div>`;
+const BUSY = { reading: "讀商品頁", looking: "看照片", measuring: "整理規格", sizing: "查尺寸", modeling: "做模型" };
+const LABEL = { ...BUSY, checking: "跟照片比對" };
+let timer = null;
+
+async function watch(id) {
+  clearTimeout(timer);
+  document.body.classList.remove("at-home");
+  let job;
+  try { const r = await fetch(`/api/jobs/${id}`); if (!r.ok) return home("找不到這一筆"); job = await r.json(); }
+  catch { timer = setTimeout(() => watch(id), 3000); return; }
+  if (job.product) recent.add(job);
+  tray(job.product ? job.id : null);
+  if (BUSY[job.status]) { busy(job); timer = setTimeout(() => watch(id), 2000); return; }
+  if (job.status === "done") return job.model?.candidates && job.checkable && !job.check && KEY ? checking(job) : done(job);
+  if (job.status === "choose" || job.status === "ready") return done(job); // 先看規格，按了才做模型
+  if (job.status === "need_photos") return needPhotos(job);
+  if (job.status === "need_engine") return done(job);
+  return failed(job);
+}
+
+const imgUrl = (job, im, full) => `/api/img?job=${job.id}&i=${im.id}${full ? "&full=1" : ""}`;
+// 舞台上的照片：先用去背後的，失敗就退回原圖
+const stagePhoto = (job, im) => `<img class="photo cut" src="/api/cut?job=${job.id}&i=${encodeURIComponent(im.id)}" alt="" onerror="this.onerror=null;this.className='photo';this.src='${imgUrl(job, im)}'">`;
+const firstPhoto = (job) => job.product?.images?.find((i) => i.id === (job.hero?.image || job.pick?.hero)) || job.product?.images?.[0];
+
+function busy(job) {
+  const pct = job.status === "modeling" ? (job.model?.progress ? ` ${job.model.progress}%` : job.model?.note ? ` ${job.model.note}` : "") : "";
+  const label = LABEL[job.status] + pct;
+  const im = firstPhoto(job);
+  if (!$(".stage .state")) app.innerHTML = `<section class="job"><div class="stage">${RULES}<p class="state"><i class="dot"></i><span id="st"></span><i class="bar" id="bar" hidden><i></i></i></p></div><div class="sheet end" id="sheet"></div></section>`;
+  if (!$("#st")) $(".stage .state").innerHTML = `<i class="dot"></i><span id="st"></span><i class="bar" id="bar" hidden><i></i></i>`;
+  $("#st").textContent = label;
+  // 進度條：服務不回報百分比，所以照經驗值估（一個模型大約一分鐘），最多走到九成五
+  const mo = job.status === "modeling" ? job.model : null;
+  const frac = mo?.at ? ((mo.i || 0) + Math.min(0.95, Math.max(0, Date.now() - mo.at) / 65000)) / (mo.total || 1) : null;
+  if ($("#bar")) { $("#bar").hidden = frac == null; if (frac != null) $("#bar").firstElementChild.style.width = `${Math.round(frac * 100)}%`; }
+  if (im && !$(".stage .photo")) $(".stage").insertAdjacentHTML("afterbegin", job.looks ? stagePhoto(job, im) : `<img class="photo" src="${imgUrl(job, im)}" alt="">`);
+  if (job.product && $("#sheet") && !$("#sheet").dataset.filled) {
+    $("#sheet").dataset.filled = "1";
+    $("#sheet").innerHTML = titleBlock(job);
+  }
+  if (job.facts && $("#sheet") && $("#sheet").dataset.filled !== "2") {
+    $("#sheet").dataset.filled = "2";
+    $("#sheet").innerHTML = titleBlock(job) + factsBlock(job);
+  }
+}
+
+function titleBlock(job) {
+  const p = job.product;
+  const name = job.facts?.short_name || p.title;
+  document.title = `${name}｜擺擺看`;
+  const price = p.price ? `<span class="price">NT$ ${Number(p.price).toLocaleString("en-US")}</span>` : "";
+  return `<h1>${words(name)}</h1>
+  <p class="orig">${job.url ? `<a href="${esc(job.url)}" rel="noopener">${words(p.title)}</a>` : words(p.title)}${price}</p>`;
+}
+
+function factsBlock(job) {
+  const f = job.facts;
+  if (!f) return "";
+  const looks = job.looks || {};
+  const buyers = job.product.images.filter((i) => i.src === "buyer");
+  const hero = firstPhoto(job);
+  const range = (a) => (a.min != null && a.max != null ? `${num(a.min)}–${num(a.max)} ${esc(unit(a.unit))}` : "");
+  const parts = [];
+
+  if (f.web?.found) {
+    const wd = f.web, said = [["寬", wd.width_cm], ["深", wd.depth_cm], ["高", wd.height_cm]].filter((x) => x[1]).map((x) => `${x[0]} ${num(x[1])}`).join(" × ");
+    parts.push(`<section class="sec"><h2>尺寸<small>賣場沒寫 查自 ${webLink(wd)}</small></h2><ul class="facts"><li><strong>${esc(said)} 公分</strong>
+      ${wd.exact ? "" : `<span class="pair"><b>注意</b><span>${words(`來源的型號是 ${wd.model}，不是完全相同的型號`)}</span></span>`}<span class="quote web">${words(wd.quote)}</span></li></ul></section>`);
+  }
+
+  if (f.adjustable.length) parts.push(`<section class="sec"><h2>可以調整的地方</h2><ul class="facts">${f.adjustable.map((a) =>
+    `<li><strong>${words(a.part)}</strong>${range(a) ? `<span class="num">${range(a)}</span>` : ""}<span class="quote">${words(a.quote)}</span></li>`).join("")}</ul></section>`);
+  if (f.functions.length) parts.push(`<section class="sec"><h2>功能</h2><ul class="facts">${f.functions.map((x) =>
+    `<li><strong>${words(x.what)}</strong><span class="quote">${words(x.quote)}</span></li>`).join("")}</ul></section>`);
+  if (f.materials.length || f.variants.length) parts.push(`<section class="sec"><h2>材質與款式</h2>
+    ${f.materials.length ? `<ul class="facts">${f.materials.map((x) => `<li><strong>${words(x.what)}</strong><span class="quote">${words(x.quote)}</span></li>`).join("")}</ul>` : ""}
+    ${f.variants.length ? `<ul class="tags">${f.variants.map((v) => `<li>${esc(v)}</li>`).join("")}</ul>` : ""}</section>`);
+  if (f.missing.length) parts.push(`<section class="sec"><h2>賣場沒寫的</h2><ul class="tags">${f.missing.map((v) => `<li>${esc(v)}</li>`).join("")}</ul></section>`);
+
+  if (buyers.length) parts.push(`<section class="sec"><h2>買家實拍</h2><div class="strip">${buyers.map((im) =>
+    `<figure class="shot"><a href="${esc(im.url)}" rel="noopener"><img src="${imgUrl(job, im)}" alt="${esc(looks[im.id]?.color_material || "買家實拍")}" loading="lazy"></a>
+     <figcaption>${im.variant ? `<span class="var">${esc(im.variant)}</span><br>` : ""}${words(im.note || "")}</figcaption></figure>`).join("")}</div></section>`);
+
+  const colours = [];
+  if (hero && looks[hero.id]?.color_material) colours.push(`<li><strong>賣場圖</strong><span class="quote plain">${words(looks[hero.id].color_material)}</span></li>`);
+  for (const im of buyers) if (looks[im.id]?.color_material && looks[im.id].kind !== "part_closeup")
+    colours.push(`<li><strong>買家實拍${im.variant ? `・${esc(im.variant)}` : ""}</strong><span class="quote plain">${words(looks[im.id].color_material)}</span></li>`);
+  if (colours.length > 1) parts.push(`<section class="sec"><h2>顏色對照</h2><ul class="facts colours">${colours.join("")}</ul></section>`);
+
+  if (f.buyer_points.length) {
+    const sorted = [...f.buyer_points].sort((a, b) => (a.tone === "bad" ? 0 : 1) - (b.tone === "bad" ? 0 : 1));
+    const head = job.product.reviewTotal ? `買家怎麼說 ${job.product.reviewTotal} 則 平均 ${job.product.reviewAvg} 星` : "買家怎麼說";
+    parts.push(`<section class="sec"><h2>${esc(head)}</h2><ul class="facts">${sorted.map((x) =>
+      `<li class="tone-${esc(x.tone)}"><strong>${words(x.point)}</strong><span class="quote buyer">${words(x.quote)}</span></li>`).join("")}</ul></section>`);
+  }
+  return parts.join("");
+}
+const unit = (u) => (/^cm$/i.test(u) ? "公分" : u);
+const webLink = (w) => `<a href="${esc(w.source_url)}" rel="noopener">${esc(w.source_name || "原廠資料")}</a>`;
+
+function limitsBlock(job, basisUnsure) {
+  const f = job.facts, items = [];
+  const buyers = job.product.images.filter((i) => i.src === "buyer").length;
+  items.push("只用一張照片做成，照片上看不到的背面和底部是推測出來的");
+  const unseen = job.check?.unseen || [];
+  if (unseen.length) items.push({ html: `${words("賣場和買家的照片都沒拍到、模型只能用猜的地方：")}${unseen.map((u) => `<span class="w">${esc(u)}</span>`).join("、")}` });
+  for (const c of job.hero?.key ? [] : job.pick?.caveats || []) if (!/框出/.test(c)) items.push(c);
+  items.push(buyers ? "顏色取自賣場圖，實際顏色請對照上面的買家實拍" : "顏色取自賣場圖，這件商品沒有買家實拍可以對照");
+  if (f?.adjustable?.length) items.push("可以調整的部位在模型裡是固定的，停在照片上的那個狀態");
+  if (basisUnsure) items.push("賣場沒有寫整件的外框尺寸，大小要量一段校正過才準");
+  return `<section class="band"><h2>這個模型的限制</h2><ul class="limits">${items.map((t) => `<li>${t.html || words(t)}</li>`).join("")}</ul></section>`;
+}
+
+// ---------- AR 裡的尺寸標線 ----------
+// iPhone 的 AR 檢視器不能疊自己的介面，所以把寬、深、高三條標線和數字牌做成模型的一部分，一起轉進 AR 檔
+// 只在轉檔的那一刻加進去，轉完就拿掉；放在畫面不會算的圖層，頁面上的 3D 預覽不受影響
+async function arMarks(mv, wide, deep, cm) {
+  const find = (name) => { let q = mv; while (q) { const k = Object.getOwnPropertySymbols(q).find((x) => x.description === name); if (k) return mv[k]; q = Object.getPrototypeOf(q); } };
+  const scene = find("scene"), model = scene?.model, bb = scene?.boundingBox;
+  if (!model || !bb) return null;
+  let ref = null;
+  model.traverse((o) => { if (!ref && o.isMesh && o.material?.map && o.geometry?.attributes?.position && !o.geometry.attributes.position.isInterleavedBufferAttribute) ref = o; });
+  if (!ref) return null;
+  const Mesh = ref.constructor, Geo = ref.geometry.constructor, Attr = ref.geometry.attributes.position.constructor, Mat = ref.material.constructor, Tex = ref.material.map.constructor, Group = model.constructor;
+  await document.fonts.load('900 120px "Noto Serif TC"', "寬深高公分0123456789.").catch(() => {});
+
+  const A = wide === "x" ? 0 : 2, B = deep === "x" ? 0 : 2;
+  const vec = (a, y, b) => { const v = [0, y, 0]; v[A] = a; v[B] = b; return v; };
+  const unit = (i, sign = 1) => { const v = [0, 0, 0]; v[i] = sign; return v; };
+  const cross = (u, v) => [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+  const mix = (c, r, rs, u, us) => [c[0] + r[0] * rs + u[0] * us, c[1] + r[1] * rs + u[1] * us, c[2] + r[2] * rs + u[2] * us];
+  const geo = (pos, nor, uv, idx) => { const g = new Geo(); g.setAttribute("position", new Attr(new Float32Array(pos), 3)); g.setAttribute("normal", new Attr(new Float32Array(nor), 3)); g.setAttribute("uv", new Attr(new Float32Array(uv), 2)); g.setIndex(idx); return g; };
+  // 一片面向 n 的長方形：c 是中心，u 是「上」，寬 w 高 h
+  const quadData = (c, u, n, w, h) => { const r = cross(u, n); const p = [mix(c, r, -w / 2, u, -h / 2), mix(c, r, w / 2, u, -h / 2), mix(c, r, w / 2, u, h / 2), mix(c, r, -w / 2, u, h / 2)]; return { pos: p.flat(), nor: [n, n, n, n].flat(), uv: [0, 0, 1, 0, 1, 1, 0, 1], idx: [0, 1, 2, 0, 2, 3] }; };
+  const boxData = (lo, hi) => {
+    const c = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2], d = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    const out = { pos: [], nor: [], uv: [], idx: [] };
+    for (let i = 0; i < 3; i++) for (const sgn of [1, -1]) {
+      const n = unit(i, sgn), ui = (i + 1) % 3, u = unit(ui), wi = 3 - i - ui;
+      const q = quadData(mix(c, n, d[i] / 2, n, 0), u, n, d[wi], d[ui]), base = out.pos.length / 3;
+      out.pos.push(...q.pos); out.nor.push(...q.nor); out.uv.push(...q.uv); out.idx.push(...q.idx.map((k) => k + base));
+    }
+    return out;
+  };
+
+  const ink = new Mat(); ink.color.set("#1420b4"); ink.roughness = 1; ink.metalness = 0;
+  const made = [ink];
+  const plate = (label) => {
+    const cv = document.createElement("canvas"); cv.width = 640; cv.height = 240;
+    const g = cv.getContext("2d");
+    g.fillStyle = "#f7f0e3"; g.fillRect(0, 0, 640, 240);
+    g.strokeStyle = "#1420b4"; g.lineWidth = 12; g.strokeRect(6, 6, 628, 228);
+    g.fillStyle = "#1420b4"; g.textAlign = "center"; g.textBaseline = "middle";
+    g.font = '900 104px "Noto Serif TC", serif'; g.fillText(label, 320, 126, 590);
+    const t = new Tex(cv); t.colorSpace = ref.material.map.colorSpace; t.needsUpdate = true;
+    const m = new Mat(); m.color.set("#ffffff"); m.roughness = 1; m.metalness = 0; m.map = t;
+    made.push(m, t);
+    return m;
+  };
+
+  const s = model.scale.x || 1;
+  const g0 = new Group(); g0.name = "尺寸標線"; g0.scale.set(1 / s, 1 / s, 1 / s); // 放在模型底下會被一起縮放，這裡縮回去，下面的單位才是公尺
+  const add = (data, mat) => { const m = new Mesh(geo(data.pos, data.nor, data.uv, data.idx), mat); m.layers.set(1); g0.add(m); made.push(m.geometry); };
+  const a0 = bb.min.getComponent(A), a1 = bb.max.getComponent(A), b0 = bb.min.getComponent(B), b1 = bb.max.getComponent(B), y0 = bb.min.y, y1 = bb.max.y;
+  const gap = 0.07, th = 0.008, lift = 0.004, tick = 0.035, PW = 0.26, PH = 0.0975, up = [0, 1, 0];
+  const text = (n) => (Math.round(n * 10) / 10).toString();
+
+  // 寬：前緣外側，貼地
+  const bw = b1 + gap;
+  add(boxData(vec(a0, y0, bw - th / 2), vec(a1, y0 + lift, bw + th / 2)), ink);
+  for (const a of [a0, a1]) add(boxData(vec(a - th / 2, y0, bw - tick), vec(a + th / 2, y0 + lift, bw + tick)), ink);
+  add(quadData(vec((a0 + a1) / 2, y0 + lift, bw + 0.02 + PH / 2), unit(B, -1), up, PW, PH), plate(`寬 ${text(cm.w)}`));
+  // 深：側緣外側，貼地
+  const ad = a1 + gap;
+  add(boxData(vec(ad - th / 2, y0, b0), vec(ad + th / 2, y0 + lift, b1)), ink);
+  for (const b of [b0, b1]) add(boxData(vec(ad - tick, y0, b - th / 2), vec(ad + tick, y0 + lift, b + th / 2)), ink);
+  add(quadData(vec(ad + 0.02 + PH / 2, y0 + lift, (b0 + b1) / 2), unit(A, -1), up, PW, PH), plate(`深 ${text(cm.d)}`));
+  // 高：角落立一根標竿，牌子立在頂端，正反兩面都看得到
+  add(boxData(vec(ad - th / 2, y0, bw - th / 2), vec(ad + th / 2, y1, bw + th / 2)), ink);
+  for (const y of [y0 + lift / 2, y1]) add(boxData(vec(ad - tick, y - th / 2, bw - th / 2), vec(ad + tick, y + th / 2, bw + th / 2)), ink);
+  const hm = plate(`高 ${text(cm.h)}`), hc = vec(ad + tick + 0.01 + PW / 2, y1 - PH / 2, bw);
+  add(quadData(mix(hc, unit(B), 0.001, up, 0), up, unit(B), PW, PH), hm);
+  add(quadData(mix(hc, unit(B), -0.001, up, 0), up, unit(B, -1), PW, PH), hm);
+
+  g0.layers.set(1);
+  model.add(g0);
+  return { remove() { model.remove(g0); for (const x of made) x.dispose?.(); } };
+}
+
+// ---------- 完成：模型、尺寸、AR ----------
+// 跟照片比對的結果：只列看得到的差異
+const VERDICT = { close: "結構、比例和顏色都對得上", partly: "認得出是這一件，但有看得出來的錯", broken: "做壞了，跟照片差太多" };
+function checkBlock(job) {
+  const c = job.check;
+  if (!job.model?.candidates) return "";
+  if (!c) return "";
+  if (c.error) return `<section class="sec" id="check"><h2>跟照片比對</h2><p class="basis unsure">${words(`比對沒有成功：${c.error}`)}</p>${KEY ? `<div class="row"><button class="ghost" id="recheck">再比一次</button></div>` : ""}</section>`;
+  const best = c.candidates[c.best], others = c.candidates.filter((x) => x.index !== c.best);
+  const photoOf = (id) => job.product.images.find((i) => i.id === id);
+  const diffs = [...best.differences].sort((a, b) => (a.severity === "major" ? 0 : 1) - (b.severity === "major" ? 0 : 1));
+  const refs = [...new Set(diffs.map((d) => d.photo).filter(Boolean))].map(photoOf).filter(Boolean).slice(0, 4);
+  return `<section class="sec" id="check"><h2>跟照片比對<small>${esc(`拿模型的三個角度和 ${c.photos.length} 張真實照片對過`)}</small></h2>
+    <p class="verdict v-${esc(best.verdict)}">${words(VERDICT[best.verdict])}</p>
+    <p class="basis">${words(best.summary)}</p>
+    ${refs.length ? `<div class="refs">${refs.map((im) => `<a href="${esc(im.url || imgUrl(job, im, true))}" rel="noopener"><img src="${imgUrl(job, im)}" alt="拿來對照的真實照片" loading="lazy"></a>`).join("")}<span>拿來對照的照片</span></div>` : ""}
+    ${diffs.length ? `<ul class="facts diffs">${diffs.map((d) =>
+      `<li class="${d.severity === "major" ? "tone-bad" : ""}"><strong>${words(d.part)}</strong>
+        <span class="pair"><b>模型</b><span>${words(d.in_model)}</span></span><span class="pair"><b>照片</b><span>${words(d.in_photo)}</span></span></li>`).join("")}</ul>` : `<p class="basis">${words("沒有找到看得出來的差異")}</p>`}
+    ${others.length ? `<p class="basis other">${words(`另外用別張照片做的那一個沒有採用：${others.map((o) => o.summary).join("；")}`)}</p>` : ""}
+  </section>`;
+}
+
+// 模型做好之後先比對，比完才拿出來
+async function checking(job) {
+  busy({ ...job, status: "checking" });
+  let out;
+  try { out = await runCheck(job); }
+  catch (e) { out = { ...job, check: { error: String(e?.message || "比對失敗").slice(0, 120) } }; }
+  if (location.pathname === `/j/${job.id}`) done(out);
+}
+async function runCheck(job) {
+  const shots = [];
+  for (let c = 0; c < job.model.candidates.length; c++) shots.push(...(await snap(job.model.candidates[c].glb, c)));
+  const r = await api(`/api/jobs/${job.id}/check`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ shots }) });
+  const out = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(out.error || "比對沒有成功");
+  return out;
+}
+// 把一個模型從三個方向各截一張（白底），畫面外進行
+async function snap(src, c) {
+  await import("/vendor/model-viewer.min.js");
+  const mv = document.createElement("model-viewer");
+  Object.assign(mv.style, { position: "fixed", left: "0", top: "0", width: "320px", height: "320px", opacity: "0", pointerEvents: "none", zIndex: "-1" });
+  for (const [k, v] of Object.entries({ src, loading: "eager", "tone-mapping": "neutral", exposure: "1", "interaction-prompt": "none", "shadow-intensity": "0" })) mv.setAttribute(k, v);
+  document.body.append(mv);
+  try {
+    await new Promise((res, rej) => { mv.addEventListener("load", res, { once: true }); mv.addEventListener("error", () => rej(new Error("模型載入失敗")), { once: true }); setTimeout(() => rej(new Error("模型載入太久")), 90000); });
+    const out = [];
+    for (const [n, orbit] of ["35deg 72deg 105%", "155deg 72deg 105%", "270deg 58deg 105%"].entries()) {
+      mv.cameraOrbit = orbit; mv.jumpCameraToGoal(); await mv.updateComplete;
+      await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+      const img = new Image(); img.src = mv.toDataURL("image/png"); await img.decode();
+      const cv = document.createElement("canvas"); cv.width = cv.height = 512;
+      const g = cv.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, 512, 512); g.drawImage(img, 0, 0, 512, 512);
+      out.push({ c, n, data: cv.toDataURL("image/jpeg", 0.86) });
+    }
+    return out;
+  } finally { mv.remove(); }
+}
+
+async function done(job, opt = {}) {
+  const made = !!job.model?.glb;
+  const verdict = job.check?.candidates?.[job.check.best]?.verdict;
+  const held = made && verdict === "broken" && !opt.force; // 做壞的不拿出來
+  const hasModel = made && !held;
+  const hero = firstPhoto(job);
+  app.innerHTML = `
+  <section class="job split">
+    <div class="stage" id="stage">
+      ${hasModel ? RULES : hero ? stagePhoto(job, hero) : ""}
+      ${!made && job.engine && !job.reason ? `<button class="btn stage-cta" data-make>做成 3D 模型</button>` : ""}
+    </div>
+    <div class="sheet${hasModel ? "" : " end"}">
+      ${titleBlock(job)}
+      ${hasModel ? `
+      <div class="dims" id="dims">
+        <label><span>寬 公分</span><input id="dw" inputmode="decimal" aria-label="寬 公分"></label>
+        <label><span>深 公分</span><input id="dd" inputmode="decimal" aria-label="深 公分"></label>
+        <label><span>高 公分</span><input id="dh" inputmode="decimal" aria-label="高 公分"></label>
+      </div>
+      <p class="basis" id="basis"></p>
+      <div id="measure"></div>
+      <div class="cta"><button class="btn wide" id="ar">擺進家裡</button><p class="note" id="arnote"></p></div>
+      <div class="row"><button class="ghost" id="tape">量一段校正</button><button class="ghost" id="again">換一張照片</button></div>`
+      : held ? `
+      <p class="basis unsure">${words("模型做出來跟照片差太多，所以沒有拿出來，下面寫了哪裡不對，換一張照片通常會不一樣")}</p>
+      <div class="row"><button class="ghost" id="again">換一張照片</button><button class="ghost" id="force">還是看一下</button></div>`
+      : job.engine ? `
+      <p class="basis${job.reason ? " unsure" : ""}">${job.reason ? words(`${job.reason}，規格和照片不受影響`) : phrases(["規格和照片已經整理好，", "要擺進家裡再做模型，", "做一次大約兩分鐘"])}</p>
+      <div class="cta"><button class="btn wide" id="make" data-make>做成 3D 模型</button><p class="note" id="makenote"></p></div>
+      <div class="row"><button class="ghost" id="again">自己選照片</button></div>`
+      : `
+      <p class="basis unsure">${words(job.reason ? `${job.reason}，規格和照片已經整理好，模型還不能做` : "規格和照片已經整理好，但還沒有接上做模型的服務，所以這裡只有照片")}</p>
+      <div class="row"><button class="ghost" id="again">選要用的照片</button></div>`}
+      ${made ? checkBlock(job) : ""}
+      ${factsBlock(job)}
+      ${job.platform === "pchome" && KEY ? `<section class="sec" id="similar" hidden><h2>找同類的<small>PChome 上名字相近的商品，點了就加進比較籃</small></h2><ul class="alike" id="alike"></ul></section>` : ""}
+      <div id="limits"></div>
+    </div>
+  </section>`;
+  $("#again")?.addEventListener("click", () => choose(job));
+  $("#force")?.addEventListener("click", () => done(job, { force: true }));
+  $("#recheck")?.addEventListener("click", () => checking({ ...job, check: null }));
+  const makers = [...document.querySelectorAll("[data-make]")];
+  const lock = (on) => makers.forEach((b) => (b.disabled = on));
+  const oops = async (r) => { lock(false); $("#makenote").textContent = (await r.json().catch(() => ({}))).error || "沒有成功"; $("#makenote").classList.add("bad"); $("#make").scrollIntoView({ block: "center", behavior: "smooth" }); };
+  const make = async () => {
+    if (!KEY) {
+      // 這支手機還沒記通行碼：在按鈕下面直接讓她貼
+      if (!$(".cta [data-keyform]")) $("#make").closest(".cta").insertAdjacentHTML("beforeend", keyForm(["做模型會用到妳的額度，", "所以要先確認是本人，", "通行碼貼過一次", "這支手機就會記住"]));
+      $(".cta [data-keyform]").scrollIntoView({ block: "center", behavior: "smooth" });
+      $(".cta [data-keyform] input").focus({ preventScroll: true });
+      return;
+    }
+    if (job.hero?.image && job.status === "need_engine") {
+      // 上次因為額度沒做成：照片已經選過，直接重做
+      lock(true);
+      const r = await api(`/api/jobs/${job.id}/model?image=${encodeURIComponent(job.hero.image)}&again=1`, { method: "POST" });
+      if (!r.ok) return oops(r);
+      app.innerHTML = ""; return watch(job.id);
+    }
+    // 最適合的那張如果不乾淨（多件、有疊字），先讓她框出要的那一件
+    if (job.status !== "ready" || !job.pick?.hero) return choose(job);
+    lock(true);
+    const r = await api(`/api/jobs/${job.id}/model?image=${encodeURIComponent(job.pick.hero)}`, { method: "POST" });
+    if (!r.ok) return oops(r);
+    app.innerHTML = ""; watch(job.id);
+  };
+  makers.forEach((b) => b.addEventListener("click", make));
+  if ($("#similar")) similar(job);
+  if (!hasModel) return;
+
+  await import("/vendor/model-viewer.min.js");
+  const mv = document.createElement("model-viewer");
+  for (const [k, v] of Object.entries({
+    src: job.model.glb, alt: job.facts?.short_name || job.product.title, "camera-controls": "", "disable-tap": "", "touch-action": "pan-y",
+    ar: "", "ar-modes": "quick-look webxr scene-viewer", "ar-scale": "fixed", "ar-placement": "floor",
+    "tone-mapping": "neutral", exposure: "1", "shadow-intensity": "0.7", "shadow-softness": "0.9", "interaction-prompt": "none",
+    "camera-orbit": "35deg 74deg 105%", // 斜著看，桌面和底座都看得到
+  })) mv.setAttribute(k, v);
+  $("#stage").append(mv);
+  await new Promise((res) => mv.addEventListener("load", res, { once: true }));
+
+  // 模型原本的大小（公尺），之後所有換算都以它為準
+  mv.scale = "1 1 1"; await mv.updateComplete;
+  const b = mv.getDimensions();
+  const base = { x: b.x, y: b.y, z: b.z };
+  const wide = base.x >= base.z ? "x" : "z", deep = wide === "x" ? "z" : "x";
+  let scale = 1;
+  const f = job.facts?.dims || {};
+  const heightRange = (job.facts?.adjustable || []).find((a) => /高/.test(a.part) && a.min != null && a.max != null);
+
+  // 即時 AR：模型載入或尺寸改變後，先在背景把 iPhone 要的 AR 檔轉好，按下去直接開，不必等轉檔
+  // （按了才轉的話，大模型要等好幾秒，等太久 iPhone 還可能不讓它開）
+  const quick = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  let warmTimer = null, warmKey = null; // warmKey：目前這份 AR 檔（或正在轉的那份）對應的縮放
+  const dropUsdz = () => { const o = mv.iosSrc; if (o) { mv.iosSrc = null; if (o.startsWith("blob:")) URL.revokeObjectURL(o); } };
+  const warm = () => {
+    if (!quick || typeof mv.prepareUSDZ !== "function") return;
+    const key = String(scale);
+    if (key === warmKey) return; // 大小沒變就沿用
+    warmKey = key;
+    dropUsdz(); // 舊的大小不能再用；這段時間按下去會照原本的方式當場轉
+    clearTimeout(warmTimer);
+    warmTimer = setTimeout(async () => {
+      let marks = null;
+      try {
+        marks = await arMarks(mv, wide, deep, { w: base[wide] * scale * 100, d: base[deep] * scale * 100, h: base.y * scale * 100 }).catch(() => null);
+        const url = await mv.prepareUSDZ();
+        marks?.remove(); marks = null;
+        if (!url) { if (warmKey === key) warmKey = null; return; }
+        if (warmKey !== key || !document.body.contains(mv)) return URL.revokeObjectURL(url);
+        mv.iosSrc = url;
+      } catch { if (warmKey === key) warmKey = null; /* 轉不出來就照舊，按下去時再轉 */ }
+      finally { marks?.remove(); }
+    }, 600);
+  };
+
+  function initial() {
+    if (job.userDims?.h) return { s: job.userDims.h / 100 / base.y, text: job.userDims.source === "measured" ? "已經用量一段校正過" : "照妳輸入的尺寸", unsure: false };
+    const pairs = [];
+    const hs = [f.width_cm, f.depth_cm].filter((v) => v > 0).sort((a, c) => c - a);
+    if (hs[0]) pairs.push([base[wide], hs[0]]);
+    if (hs[1]) pairs.push([base[deep], hs[1]]);
+    if (f.height_cm > 0) pairs.push([base.y, f.height_cm]);
+    if (pairs.length) {
+      const s = pairs.reduce((a, [m, c]) => a + m * c, 0) / pairs.reduce((a, [m]) => a + m * m, 0) / 100;
+      const said = [f.width_cm, f.depth_cm, f.height_cm].filter((v) => v > 0).map(num).join(" × ");
+      if (f.scope === "whole") return { s, text: `照賣場寫的整件尺寸 ${said} 公分`, unsure: false };
+      return { s, text: `賣場只寫了 ${said} 公分，沒有說是整件還是其中一部分，現在先當成整件最寬的地方，請量一段校正`, unsure: true };
+    }
+    const wb = job.facts?.web?.found ? job.facts.web : null;
+    if (wb) {
+      const wp = [], ws = [wb.width_cm, wb.depth_cm].filter((v) => v > 0).sort((a, c) => c - a);
+      if (ws[0]) wp.push([base[wide], ws[0]]);
+      if (ws[1]) wp.push([base[deep], ws[1]]);
+      if (wb.height_cm > 0) wp.push([base.y, wb.height_cm]);
+      if (wp.length) return { s: wp.reduce((a, [m, c]) => a + m * c, 0) / wp.reduce((a, [m]) => a + m * m, 0) / 100, text: `賣場沒寫尺寸，照${wb.source_name || "原廠資料"}查到的${wb.exact ? "" : `（型號 ${wb.model}）`}`, unsure: !wb.exact };
+    }
+    if (heightRange) return { s: (heightRange.min + heightRange.max) / 200 / base.y, text: `賣場沒寫寬和深，先用可調高度 ${num(heightRange.min)}–${num(heightRange.max)} 的中間值，請量一段校正`, unsure: true };
+    return { s: 1, text: "賣場沒有寫尺寸，現在的大小並不準，請量一段校正或直接輸入", unsure: true };
+  }
+
+  function apply(s, text, unsure) {
+    scale = s;
+    mv.scale = `${s} ${s} ${s}`;
+    warm();
+    $("#dw").value = num(base[wide] * s * 100);
+    $("#dd").value = num(base[deep] * s * 100);
+    $("#dh").value = num(base.y * s * 100);
+    $("#rw b").textContent = `寬 ${$("#dw").value}`;
+    $("#rh b").textContent = `高 ${$("#dh").value}`;
+    if (text != null) { $("#basis").innerHTML = words(text); $("#basis").classList.toggle("unsure", !!unsure); $("#limits").innerHTML = limitsBlock(job, unsure); }
+    const h = base.y * s * 100;
+    $("#arnote").innerHTML = heightRange && (h < heightRange.min - 3 || h > heightRange.max + 3)
+      ? words(`模型現在高 ${num(h)} 公分，超出賣場寫的 ${num(heightRange.min)}–${num(heightRange.max)}，尺寸可能還沒對準`) : arHint();
+    mv.updateFraming?.();
+  }
+  const arHint = () => (mv.canActivateAR ? "" : words("要用 iPhone 或 iPad 開這一頁才能擺進現場"));
+  const save = (source) => api(`/api/jobs/${job.id}`, { method: "PATCH", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ w: +$("#dw").value, d: +$("#dd").value, h: +$("#dh").value, source }) }).catch(() => {});
+
+  const first = initial();
+  apply(first.s, first.text, first.unsure);
+
+  // 三個數字連動：改其中一個，其餘照比例跟著變
+  for (const [id, m] of [["dw", base[wide]], ["dd", base[deep]], ["dh", base.y]]) {
+    $("#" + id).addEventListener("change", (e) => {
+      const v = parseFloat(e.target.value);
+      if (!(v > 0 && v < 1000)) return apply(scale);
+      apply(v / 100 / m, "照妳輸入的尺寸", false);
+      save("typed");
+    });
+  }
+
+  $("#ar").addEventListener("click", () => {
+    if (mv.canActivateAR) mv.activateAR();
+    else $("#arnote").innerHTML = words("這台裝置不支援，請用 iPhone 或 iPad 的 Safari 開這一頁");
+  });
+
+  // 量一段：在模型上點兩個點，填這一段實際多長
+  let pts = [];
+  const stage = $("#stage");
+  function tapeOff() { pts = []; document.body.classList.remove("measuring"); stage.querySelectorAll(".pin").forEach((p) => p.remove()); $("#measure").innerHTML = ""; }
+  $("#tape").addEventListener("click", () => {
+    if (document.body.classList.contains("measuring")) return tapeOff();
+    tapeOff();
+    document.body.classList.add("measuring");
+    $("#measure").innerHTML = `<div class="measurebar"><p id="mtext">${words("在模型上點一下這一段的起點")}</p></div>`;
+    $("#measure").scrollIntoView({ block: "nearest", behavior: "smooth" });
+  });
+  let downAt = null;
+  mv.addEventListener("pointerdown", (e) => { downAt = [e.clientX, e.clientY]; });
+  mv.addEventListener("pointerup", (e) => {
+    if (!document.body.classList.contains("measuring") || !downAt || pts.length >= 2) return;
+    if (Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 8) return; // 是在轉動模型，不是點
+    const hit = mv.positionAndNormalFromPoint(e.clientX, e.clientY);
+    if (!hit) return;
+    pts.push(hit.position);
+    const r = stage.getBoundingClientRect();
+    stage.insertAdjacentHTML("beforeend", `<i class="pin" style="left:${e.clientX - r.left}px;top:${e.clientY - r.top}px"></i>`);
+    if (pts.length === 1) $("#mtext").innerHTML = words("再點這一段的終點");
+    else {
+      const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y, pts[0].z - pts[1].z);
+      const guess = [f.width_cm, f.depth_cm, f.height_cm].find((v) => v > 0) || Math.round(d * 100);
+      $("#measure").innerHTML = `<div class="measurebar"><p>${words("這一段實際是幾公分")}</p>
+        <form class="inline" id="mform"><input id="mcm" inputmode="decimal" value="${num(guess)}" aria-label="實際長度 公分"><button class="btn">套用</button><button class="ghost" type="button" id="mcancel">取消</button></form></div>`;
+      $("#mcancel").addEventListener("click", tapeOff);
+      $("#mform").addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        const cm = parseFloat($("#mcm").value);
+        if (!(cm > 0)) return;
+        const s = (cm / 100) / (d / scale);
+        tapeOff();
+        apply(s, `已經用量一段校正過（${num(cm)} 公分）`, false);
+        save("measured");
+      });
+    }
+  });
+  mv.addEventListener("camera-change", () => { if (pts.length && document.body.classList.contains("measuring")) stage.querySelectorAll(".pin").forEach((p) => (p.style.opacity = ".35")); });
+}
+
+// ---------- 選照片、框出要做的那一件 ----------
+function choose(job) {
+  clearTimeout(timer);
+  const looks = job.looks || {};
+  const order = [...(job.pick?.ranked || []).map((r) => r.id)];
+  const imgs = [...job.product.images].sort((a, b) => (order.indexOf(a.id) + 1 || 99) - (order.indexOf(b.id) + 1 || 99));
+  let cur = imgs.find((i) => i.id === (job.hero?.image || job.pick?.hero)) || imgs[0];
+  let box = null; // 以圖片比例表示的 [x1, y1, x2, y2]
+  const label = { official: "賣場", detail: "說明", buyer: "買家", upload: "自選" };
+  const engineOk = job.engine || job.status === "modeling" || job.status === "done";
+
+  app.innerHTML = `
+  <section class="crop">
+    <h1>${words("框出要做成模型的那一件")}</h1>
+    <div class="cropbox" id="cropbox"><img id="cimg" alt=""><div class="rect" id="rect"><i class="tl"></i><i class="tr"></i><i class="bl"></i><i class="br"></i></div></div>
+    <div class="thumbs" id="thumbs">${imgs.map((im) => `<button data-id="${esc(im.id)}" aria-pressed="false" aria-label="${esc(label[im.src] || "")}照片"><img src="${imgUrl(job, im)}" alt="" loading="lazy"><small>${esc(label[im.src] || "")}</small></button>`).join("")}</div>
+    <ul class="limits" id="cav"></ul>
+    <div class="cta"><button class="btn wide" id="go">用這個範圍做模型</button><p class="note" id="gonote"></p></div>
+  </section>
+  <div class="sheet end">${titleBlock(job)}${factsBlock(job)}</div>`;
+
+  const rect = $("#rect"), boxEl = $("#cropbox"), img = $("#cimg");
+  const draw = () => { Object.assign(rect.style, { left: box[0] * 100 + "%", top: box[1] * 100 + "%", width: (box[2] - box[0]) * 100 + "%", height: (box[3] - box[1]) * 100 + "%" }); };
+  function show(im) {
+    cur = im;
+    img.src = imgUrl(job, im, true);
+    const a = looks[im.id];
+    const g = a?.box?.map((v) => v / 1000) || [0, 0, 1, 1];
+    box = a && a.product_count > 1 ? [Math.max(0, g[0] - .06), Math.max(0, g[1] - .06), Math.min(1, g[2] + .06), Math.min(1, g[3] + .06)] : [0, 0, 1, 1];
+    draw();
+    document.querySelectorAll("#thumbs button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.id === im.id)));
+    const cav = [];
+    if (a?.product_count > 1) cav.push("這張照片裡不只一件，請確認框到的是要的那一件");
+    if (a?.overlay_text) cav.push("照片上疊了字，會被做進模型表面，框的時候盡量避開");
+    if (a?.props_on_product) cav.push("商品上擺的東西會一起被做進模型");
+    if (a && !a.plain_background) cav.push("背景不是純色，輪廓可能不準");
+    if (im.src === "buyer") cav.push("買家實拍比較接近真實顏色，但通常角度和雜物比較多");
+    $("#cav").innerHTML = cav.map((t) => `<li>${words(t)}</li>`).join("");
+  }
+  $("#thumbs").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) show(imgs.find((i) => i.id === b.dataset.id)); });
+
+  // 拖曳：框內移動、四個角調整大小
+  let drag = null;
+  rect.addEventListener("pointerdown", (e) => {
+    const r = boxEl.getBoundingClientRect();
+    drag = { mode: e.target.tagName === "I" ? e.target.className : "move", x: e.clientX, y: e.clientY, w: r.width, h: r.height, start: [...box] };
+    rect.setPointerCapture(e.pointerId); e.preventDefault();
+  });
+  rect.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const dx = (e.clientX - drag.x) / drag.w, dy = (e.clientY - drag.y) / drag.h, s = drag.start, min = .12;
+    const cl = (v) => Math.min(1, Math.max(0, v));
+    if (drag.mode === "move") {
+      const w = s[2] - s[0], h = s[3] - s[1];
+      const x = Math.min(1 - w, Math.max(0, s[0] + dx)), y = Math.min(1 - h, Math.max(0, s[1] + dy));
+      box = [x, y, x + w, y + h];
+    } else {
+      box = [...s];
+      if (drag.mode.includes("l")) box[0] = Math.min(cl(s[0] + dx), s[2] - min);
+      if (drag.mode.includes("r")) box[2] = Math.max(cl(s[2] + dx), s[0] + min);
+      if (drag.mode[0] === "t") box[1] = Math.min(cl(s[1] + dy), s[3] - min);
+      if (drag.mode[0] === "b") box[3] = Math.max(cl(s[3] + dy), s[1] + min);
+    }
+    draw();
+  });
+  const end = () => { drag = null; };
+  rect.addEventListener("pointerup", end); rect.addEventListener("pointercancel", end);
+
+  if (!engineOk) { $("#go").disabled = true; $("#gonote").innerHTML = words("還沒有接上做模型的服務，現在只能先選好照片"); $("#gonote").classList.add("bad"); }
+  $("#go").addEventListener("click", async () => {
+    $("#go").disabled = true; $("#gonote").textContent = "";
+    const whole = box[0] < .01 && box[1] < .01 && box[2] > .99 && box[3] > .99;
+    let init = { method: "POST" };
+    if (!whole) {
+      await img.decode().catch(() => {});
+      const sx = Math.round(box[0] * img.naturalWidth), sy = Math.round(box[1] * img.naturalHeight);
+      const sw = Math.round((box[2] - box[0]) * img.naturalWidth), sh = Math.round((box[3] - box[1]) * img.naturalHeight);
+      const c = document.createElement("canvas"); c.width = sw; c.height = sh;
+      c.getContext("2d").drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+      const blob = await new Promise((res) => c.toBlob(res, "image/jpeg", .93));
+      init = { method: "POST", headers: { "content-type": "image/jpeg" }, body: blob };
+    }
+    const r = await api(`/api/jobs/${job.id}/model?image=${encodeURIComponent(cur.id)}`, init);
+    if (!r.ok) { $("#go").disabled = false; $("#gonote").textContent = (await r.json().catch(() => ({}))).error || "沒有成功"; return; }
+    app.innerHTML = ""; watch(job.id);
+  });
+  show(cur);
+  window.scrollTo(0, 0);
+}
+
+// ---------- 網站讀不到：自己補照片 ----------
+function needPhotos(job) {
+  const site = job.platform === "momo" ? "momo" : job.platform === "shopee" ? "蝦皮" : /coupang/.test(job.url || "") ? "酷澎" : "這個網站";
+  app.innerHTML = `
+  <section class="solo">
+    <h1>${words(job.url ? `${site}要從 Safari 帶進來` : "這一頁讀不到")}</h1>
+    <p class="lead">${words(job.reason || "這個網站不讓外部程式讀取")}</p>
+    ${job.url ? `
+    <div class="part">
+      <h2>接下來</h2>
+      <ol class="steps">
+        <li><div>${words("用 Safari 打開商品頁")}
+          <div class="copyrow"><a class="btn" href="${esc(job.url)}" rel="noopener">打開商品頁</a><button class="ghost" type="button" id="cp">複製連結</button></div>
+          <p class="note">${words("如果跳進 App，就改用複製連結，貼到 Safari 的網址列")}</p></div></li>
+        <li><div>${words("往下滑，滑到買家評價和照片都出現")}</div></li>
+        <li><div>${words("按 Safari 的分享，選「擺擺看 整頁」")}</div></li>
+      </ol>
+    </div>` : ""}
+    <div class="part">
+      <h2>或者自己選照片</h2>
+      <form class="upload" id="up">
+        <input type="text" name="title" placeholder="商品名稱（照賣場寫的貼上）" aria-label="商品名稱">
+        <label class="filebtn"><input type="file" name="photo" accept="image/jpeg,image/png,image/webp" multiple required><span id="fname">選照片</span></label>
+        <button class="btn wide">開始</button>
+        <p class="note bad" id="upnote"></p>
+      </form>
+    </div>
+  </section>`;
+  $("#cp")?.addEventListener("click", async (e) => { try { await navigator.clipboard.writeText(job.url); e.target.textContent = "已複製"; } catch { e.target.textContent = "複製失敗"; } });
+  $("#up input[type=file]").addEventListener("change", (e) => { $("#fname").textContent = e.target.files.length ? `已選 ${e.target.files.length} 張` : "選照片"; });
+  $("#up").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const r = await api(`/api/jobs/${job.id}/photos`, { method: "POST", body: new FormData(e.target) });
+    if (!r.ok) { $("#upnote").textContent = (await r.json().catch(() => ({}))).error || "沒有成功"; return; }
+    app.innerHTML = ""; watch(job.id);
+  });
+}
+
+function failed(job) {
+  app.innerHTML = `<section class="solo"><h1>${words("沒有做成")}</h1><p class="lead">${words(job.reason || "中途出了問題")}</p>
+  ${job.product ? `<div class="row"><button class="ghost" id="retry">換一張照片再試</button></div>` : ""}</section>
+  ${job.product ? `<div class="sheet end">${titleBlock(job)}${factsBlock(job)}</div>` : ""}`;
+  $("#retry")?.addEventListener("click", () => choose(job));
+}
+
+
+// ---------- 比較：幾件商品的實體放在一起比（大小、佔地、結構），不比價 ----------
+const picks = {
+  all() { try { return JSON.parse(localStorage.getItem("bbk.cmp") || "[]"); } catch { return []; } },
+  toggle(id) { const l = this.all(); const i = l.indexOf(id); if (i >= 0) l.splice(i, 1); else if (l.length < 12) l.push(id); localStorage.setItem("bbk.cmp", JSON.stringify(l)); pushBasket(l); return l; },
+};
+
+async function similar(job) {
+  let d;
+  try { d = await (await api(`/api/similar?job=${job.id}`)).json(); } catch { return; }
+  if (!d.items?.length || !$("#similar")) return;
+  $("#similar").hidden = false;
+  $("#alike").innerHTML = d.items.map((x) => `<li><button type="button" data-url="${esc(x.url)}"><img src="${esc(x.pic)}" alt="" loading="lazy"><span>${esc(x.name)}</span><em>加進來比</em></button></li>`).join("");
+  $("#alike").addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-url]");
+    if (!b || b.disabled) return;
+    if (picks.all().length >= 12) { b.querySelector("em").textContent = "最多十二件"; return; }
+    b.disabled = true; b.querySelector("em").textContent = "加入中";
+    try {
+      const r = await api("/api/jobs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: b.dataset.url }) });
+      const made = await r.json();
+      if (!r.ok) throw 0;
+      if (!picks.all().includes(job.id)) picks.toggle(job.id); // 連現在這一件也放進去
+      picks.toggle(made.id);
+      b.querySelector("em").textContent = "已加入"; b.classList.add("in");
+      tray(job.id);
+    } catch { b.disabled = false; b.querySelector("em").textContent = "沒有成功"; }
+  });
+}
+
+function tray(id) {
+  let el = document.getElementById("tray");
+  if (!id || !KEY) { el?.remove(); return; }
+  if (!el) { el = document.createElement("div"); el.id = "tray"; el.className = "tray"; document.body.append(el); }
+  const draw = (msg = "") => {
+    const sel = picks.all(), inIt = sel.includes(id);
+    el.innerHTML = `<button class="ghost" id="tray-add" aria-pressed="${inIt}">${inIt ? "已在比較籃" : "加進比較"}</button>
+      ${sel.length >= 2 ? `<a class="btn" href="/c/${sel.join(",")}">比這 ${sel.length} 件</a>` : `<span class="tray-note">${esc(msg || (sel.length ? "再加一件就能比" : "選兩件以上來比"))}</span>`}`;
+    $("#tray-add").addEventListener("click", () => {
+      const before = picks.all();
+      const now = picks.toggle(id);
+      draw(!before.includes(id) && !now.includes(id) ? "最多十二件" : "");
+    });
+  };
+  draw();
+}
+
+function bodyOf(job) {
+  const f = job.facts || {}, d = f.dims || {}, u = job.userDims || {};
+  const range = (f.adjustable || []).find((a) => /高|腳|升降/.test(a.part) && /cm|公分/i.test(a.unit || "") && a.min != null && a.max != null);
+  const heroId = job.hero?.image || job.pick?.hero;
+  const hero = job.product.images.find((i) => i.id === heroId) || job.product.images[0];
+  const look = (job.looks || {})[hero?.id];
+  const wb = f.web?.found ? f.web : null; // 賣場沒寫、上網查到的原廠尺寸
+  return {
+    id: job.id, url: job.url,
+    name: f.short_name || job.product.title,
+    w: u.w || d.width_cm || wb?.width_cm || null, d: u.d || d.depth_cm || wb?.depth_cm || null,
+    h: d.height_cm || (range ? range.max : null) || wb?.height_cm || null, hMin: range ? range.min : null, fixedH: !!d.height_cm,
+    scope: d.scope, quote: d.quote,
+    web: wb && (!d.width_cm || !(d.height_cm || range)) ? wb : null,
+    hero, box: (look?.box || [0, 0, 1000, 1000]).map((v) => v / 1000),
+    many: (look?.product_count || 1) > 1,
+    adjustable: f.adjustable || [], materials: f.materials || [], missing: f.missing || [],
+    bad: (f.buyer_points || []).filter((p) => p.tone === "bad"),
+    job,
+  };
+}
+
+async function compare(ids) {
+  clearTimeout(timer);
+  document.body.classList.remove("at-home");
+  document.title = "比一比｜擺擺看";
+  app.innerHTML = `<section class="solo"><h1>${words("比一比")}</h1><p class="lead"><i class="dot ink"></i> 讀取中</p></section>`;
+  tray(null);
+  let all = [];
+  for (let round = 0; round < 60; round++) {
+    all = await Promise.all(ids.map((id) => fetch(`/api/jobs/${id}`).then((r) => (r.ok ? r.json() : null)).catch(() => null)));
+    const waiting = all.filter((j) => j && BUSY[j.status] && j.status !== "modeling").length;
+    if (!waiting) break;
+    $(".solo .lead").innerHTML = `<i class="dot ink"></i> ${esc(`還有 ${waiting} 件在讀`)}`;
+    await new Promise((res) => setTimeout(res, 3000));
+  }
+  const jobs = all.filter((j) => j?.product && j.facts);
+  const failed = all.filter((j) => j && !(j.product && j.facts));
+  if (jobs.length < 2) {
+    app.innerHTML = `<section class="solo"><h1>${words("至少要兩件才能比")}</h1>
+      ${failed.length ? `<p class="lead">${words(`有 ${failed.length} 件讀不到`)}</p><ul class="limits">${failed.map((j) => `<li><a href="/j/${esc(j.id)}">${words(j.reason || "沒有讀到內容")}</a></li>`).join("")}</ul>` : ""}
+      <div class="row"><a class="ghost" href="/">回首頁</a></div></section>`;
+    return;
+  }
+  const items = jobs.map(bodyOf);
+  const n = items.length;
+  const cm = (v) => (v == null ? "沒寫" : num(v));
+  const hText = (b) => (b.h == null ? "沒寫" : b.hMin != null ? `${num(b.hMin)}–${num(b.h)}` : num(b.h));
+
+  const many = n > 4;
+  const row = (title, cell, note = "") => `
+    <section class="cmp-row"><h2>${esc(title)}${note ? `<small>${esc(note)}</small>` : ""}</h2>
+      <div class="cmp-cols" style="--n:${n}">${items.map((b, i) => `<div>${many ? `<b class="idx">${i + 1}</b>` : ""}${cell(b)}</div>`).join("")}</div></section>`;
+  const list = (arr, f) => (arr.length ? `<ul class="cmp-list">${arr.map((x) => `<li>${f(x)}</li>`).join("")}</ul>` : `<span class="none">沒寫</span>`);
+
+  app.innerHTML = `
+  <section class="cmp">
+    <h1>${words("比一比")}</h1>
+    <p class="lead">${items.some((b) => b.h || b.w) ? `<span class="w">${items.every((b) => b.web) ? "照原廠寫的尺寸" : items.some((b) => b.web) ? "照賣場和原廠寫的尺寸" : "照賣場寫的尺寸"}</span> <span class="w">同一個比例</span>` : `<span class="w">賣場都沒寫尺寸</span> <span class="w">先看樣子</span>`}</p>
+
+    <section class="cmp-row first"><h2>正面</h2>
+      <div class="lineup" id="lineup"><div class="ruler" id="ruler"></div></div>
+      <div class="track" id="track" hidden><i></i></div>
+    </section>
+
+    ${items.some((b) => b.w && b.d) ? `<section class="cmp-row"><h2>佔地<small>從上面往下看</small></h2>
+      <div class="plan" id="plan"></div>
+    </section>` : ""}
+
+    <div class="cmp-table${many ? " wide" : ""}">
+    <div class="cmp-head cmp-cols" style="--n:${n}">${items.map((b, i) => `<div><b>${i + 1}</b><a href="/j/${esc(b.id)}">${words(b.name)}</a></div>`).join("")}</div>
+    ${row("寬", (b) => `<span class="big">${cm(b.w)}</span>`, "公分")}
+    ${row("深", (b) => `<span class="big">${cm(b.d)}</span>`, "公分")}
+    ${row("高", (b) => `<span class="big">${hText(b)}</span>${b.hMin != null ? `<span class="none">可調</span>` : ""}`, "公分")}
+    ${row("這組尺寸指的是", (b) => b.web ? `${webLink(b.web)} 的整機尺寸${b.web.exact ? "" : `<span class="warn">型號是 ${esc(b.web.model)}</span>`}<span class="quote web">${words(b.web.quote)}</span>` : (b.scope === "whole" ? "整件外框" : b.scope === "part" ? `<span class="warn">只有其中一部分</span>` : `<span class="warn">賣場沒說清楚</span>`) + (b.quote ? `<span class="quote">${words(b.quote)}</span>` : ""))}
+    ${row("可以動的地方", (b) => list(b.adjustable, (a) => `${esc(a.part)}${a.min != null && a.max != null ? ` <em>${num(a.min)}–${num(a.max)} ${esc(unit(a.unit))}</em>` : ""}`))}
+    ${row("材質", (b) => list(b.materials, (m) => `${esc(m.what)}<span class="quote">${words(m.quote)}</span>`))}
+    ${row("賣場沒寫的", (b) => list(b.missing, (m) => esc(m)))}
+    ${row("買家對實物的抱怨", (b) => list(b.bad, (p) => `${words(p.point)}<span class="quote buyer">${words(p.quote)}</span>`))}
+    ${row("擺進家裡", (b) => `<a class="ghost into" href="/j/${esc(b.id)}">看這一件</a>`)}
+    </div>
+    ${failed.length ? `<section class="cmp-row"><h2>沒比到的</h2><ul class="cmp-list">${failed.map((j) => `<li><a href="/j/${esc(j.id)}">${words(j.reason || "沒有讀到內容")}</a></li>`).join("")}</ul></section>` : ""}
+    <div class="row"><a class="ghost" href="/">回去選別的</a></div>
+  </section>`;
+
+  // 同比例並排：去背後的商品站在同一條地板線上，高度照賣場寫的畫；賣場沒寫的那一件在編號旁邊標出來
+  const lineup = $("#lineup");
+  const anyH = items.some((b) => b.h);
+  const maxH = Math.max(...items.map((b) => b.h || 0), 60);
+  const maxW = Math.max(...items.map((b) => b.w || 0), 40);
+  const wOf = (b) => b.w || maxW * 0.7, hOf = (b) => b.h || maxH * 0.7;
+  const gap = Math.max(18, Math.min(48, lineup.clientWidth * 0.05));
+  const room = (lineup.clientWidth - 58 - 16 - gap * n) * 0.95;
+  const byHeight = Math.min(440, Math.max(240, window.innerHeight * 0.48)) / (maxH * 1.12);
+  const floorPx = lineup.clientWidth < 520 ? 1.0 : 1.6; // 再小就看不清楚，寧可左右滑
+  const px = Math.max(Math.min(byHeight, room / items.reduce((s, b) => s + wOf(b), 0)), Math.min(byHeight, floorPx));
+  lineup.style.gap = `${gap}px`;
+  lineup.style.height = `${maxH * 1.14 * px + 62}px`;
+  lineup.classList.toggle("no-scale", !anyH);
+  let ticks = "";
+  const step = px * 10 < 9 ? 50 : 10;
+  if (anyH) for (let c = 0; c <= maxH * 1.1; c += step) ticks += `<i style="bottom:${c * px}px" class="${c % 50 === 0 ? "major" : ""}">${c % 50 === 0 ? `<b>${c}</b>` : ""}</i>`;
+  $("#ruler").innerHTML = ticks;
+
+  const loadImg = (src) => new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = src; });
+  async function paint(cv, b, H, W) {
+    let im, box, mask = null;
+    try {
+      im = await loadImg(`/api/cut?job=${b.id}&i=${encodeURIComponent(b.hero.id)}`);
+      // 在縮小的格子上找出最大的一塊不透明區域：那就是商品；旁邊另一件的碎片不要
+      const k = 220 / Math.max(im.naturalWidth, im.naturalHeight), gw = Math.max(1, Math.round(im.naturalWidth * k)), gh = Math.max(1, Math.round(im.naturalHeight * k));
+      const t = document.createElement("canvas"); t.width = gw; t.height = gh;
+      const g = t.getContext("2d", { willReadFrequently: true });
+      g.drawImage(im, 0, 0, gw, gh);
+      const px0 = g.getImageData(0, 0, gw, gh), d = px0.data;
+      const lab = new Int32Array(gw * gh), sizes = [0];
+      for (let p0 = 0; p0 < gw * gh; p0++) {
+        if (lab[p0] || d[p0 * 4 + 3] <= 24) continue;
+        const id = sizes.length, stack = [p0]; let cnt = 0; lab[p0] = id;
+        while (stack.length) {
+          const q = stack.pop(), x = q % gw, y = (q - x) / gw; cnt++;
+          for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) {
+            if (nx < 0 || ny < 0 || nx >= gw || ny >= gh) continue;
+            const r = ny * gw + nx;
+            if (!lab[r] && d[r * 4 + 3] > 24) { lab[r] = id; stack.push(r); }
+          }
+        }
+        sizes.push(cnt);
+      }
+      const main = sizes.indexOf(Math.max(...sizes));
+      if (!main || sizes[main] < gw * gh * 0.03) throw new Error("empty"); // 幾乎全透明就當作去背失敗
+      let x1 = gw, y1 = gh, x2 = -1, y2 = -1;
+      for (let p0 = 0; p0 < gw * gh; p0++) if (lab[p0] === main) { const x = p0 % gw, y = (p0 - x) / gw; if (x < x1) x1 = x; if (x > x2) x2 = x; if (y < y1) y1 = y; if (y > y2) y2 = y; }
+      // 遮罩：主體那一塊往外擴兩格，邊緣才不會被吃掉
+      for (let p0 = 0; p0 < gw * gh; p0++) {
+        const x = p0 % gw, y = (p0 - x) / gw; let keep = false;
+        for (let dy = -2; dy <= 2 && !keep; dy++) for (let dx = -2; dx <= 2; dx++) { const nx = x + dx, ny = y + dy; if (nx >= 0 && ny >= 0 && nx < gw && ny < gh && lab[ny * gw + nx] === main) { keep = true; break; } }
+        d[p0 * 4] = d[p0 * 4 + 1] = d[p0 * 4 + 2] = 0; d[p0 * 4 + 3] = keep ? 255 : 0;
+      }
+      g.putImageData(px0, 0, 0);
+      mask = t;
+      box = [x1 / gw, y1 / gh, (x2 + 1) / gw, (y2 + 1) / gh];
+    } catch {
+      im = await loadImg(imgUrl(b.job, b.hero, true)).catch(() => null);
+      if (!im) return;
+      box = b.box; mask = null; cv.classList.add("raw");
+    }
+    const sw = Math.max(1, (box[2] - box[0]) * im.naturalWidth), sh = Math.max(1, (box[3] - box[1]) * im.naturalHeight);
+    let ch = H, cw = (H * sw) / sh;
+    if (!b.h && b.w) { cw = W; ch = (W * sh) / sw; } // 只知道寬就照寬畫
+    else if (b.w && cw > W) { cw = W; ch = (W * sh) / sw; } // 照片是斜著拍的會比實際寬，不讓它超過賣場寫的寬度（高度線仍在實際高度）
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr);
+    cv.style.width = `${cw}px`; cv.style.height = `${ch}px`;
+    const c2 = cv.getContext("2d");
+    c2.drawImage(im, box[0] * im.naturalWidth, box[1] * im.naturalHeight, sw, sh, 0, 0, cv.width, cv.height);
+    if (mask) { c2.globalCompositeOperation = "destination-in"; c2.imageSmoothingEnabled = false; c2.drawImage(mask, box[0] * mask.width, box[1] * mask.height, (box[2] - box[0]) * mask.width, (box[3] - box[1]) * mask.height, 0, 0, cv.width, cv.height); }
+    cv.classList.add("on");
+  }
+  items.forEach((b, i) => {
+    const W = wOf(b) * px, H = hOf(b) * px;
+    const el = document.createElement("a");
+    el.className = "stand"; el.href = `/j/${b.id}`; el.setAttribute("aria-label", `看 ${b.name} 這一件`);
+    const lack = !b.h && !b.w ? "沒寫尺寸" : !b.h ? "沒寫高度" : "";
+    el.innerHTML = `<span class="body"${b.h || !b.w ? ` style="height:${H}px"` : ""}><canvas></canvas>
+      ${b.h ? `<i class="hline"><b>${num(b.h)}</b></i>` : ""}
+      ${b.hMin != null ? `<i class="minline" style="bottom:${b.hMin * px}px"><b>${num(b.hMin)}</b></i>` : ""}</span>
+      <span class="tag"><b>${i + 1}</b>${lack ? `<small>${lack}</small>` : ""}</span>`;
+    lineup.append(el);
+    paint(el.querySelector("canvas"), b, H, W);
+  });
+
+  // 俯視佔地：寬 × 深，同一個比例
+  // 排不下時下面出現一條細軌，跟著滑動的位置走
+  const track = $("#track");
+  const trackSync = () => {
+    const over = lineup.scrollWidth - lineup.clientWidth;
+    track.hidden = over < 8;
+    lineup.classList.toggle("more", over >= 8 && lineup.scrollLeft < over - 4);
+    if (over >= 8) { const w = Math.max(18, (lineup.clientWidth / lineup.scrollWidth) * 100); track.firstElementChild.style.width = `${w}%`; track.firstElementChild.style.left = `${(lineup.scrollLeft / over) * (100 - w)}%`; }
+  };
+  lineup.addEventListener("scroll", trackSync, { passive: true });
+  setTimeout(trackSync, 1200); setTimeout(trackSync, 4000);
+  const plan = $("#plan");
+  if (!plan) { window.scrollTo(0, 0); return; }
+  plan.style.gap = `${gap}px`;
+  plan.style.paddingLeft = `${52 + gap}px`;
+  let syncing = false;
+  const sync = (a, b) => a.addEventListener("scroll", () => { if (syncing) return; syncing = true; b.scrollLeft = a.scrollLeft; requestAnimationFrame(() => (syncing = false)); }, { passive: true });
+  sync(lineup, plan); sync(plan, lineup);
+  const maxD = Math.max(...items.map((b) => b.d || 0), 30);
+  const pp = px; // 和上面的立面用同一個比例
+  plan.innerHTML = items.map((b, i) => (b.w && b.d
+    ? `<figure><div class="foot" style="width:${b.w * pp}px;height:${b.d * pp}px"><b>${i + 1}</b></div><figcaption>${num(b.w)} × ${num(b.d)}</figcaption></figure>` : "")).join("");
+  window.scrollTo(0, 0);
+}
+
+// ---------- 啟動 ----------
+const m = location.pathname.match(/^\/j\/([a-z0-9]{12})$/);
+const c = location.pathname.match(/^\/c\/([a-z0-9,]{25,})$/);
+if (shared) create(shared);
+else if (m) watch(m[1]);
+else if (c) compare(c[1].split(",").slice(0, 12));
+else home();

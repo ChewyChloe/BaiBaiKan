@@ -1,0 +1,6 @@
+node_modules
+.wrangler
+.dev.vars
+preview/
+contest/
+vendor/hero-b.webp

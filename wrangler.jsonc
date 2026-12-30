@@ -1,0 +1,11 @@
+{
+  "name": "baibaikan",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "rules": [{ "type": "Text", "globs": ["**/*.html", "**/*.css", "**/*.txt"], "fallthrough": true }],
+  "images": { "binding": "IMAGES" },
+  "ai": { "binding": "AI" },
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "baibaikan" }],
+  "workflows": [{ "name": "baibaikan-pipeline", "binding": "PIPELINE", "class_name": "Pipeline" }],
+  "observability": { "enabled": true }
+}
